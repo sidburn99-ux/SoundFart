@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('sf', {
   audioTapStop: () => ipcRenderer.invoke('audio:tapStop'),
   cableDownload: () => ipcRenderer.invoke('cable:openPage'),
   linuxAudioStatus: () => ipcRenderer.invoke('linux:audioStatus'),
+  linuxAudioDiagnose: () => ipcRenderer.invoke('linux:diagnose'),
   linuxAudioEnsure: () => ipcRenderer.invoke('linux:ensureCable'),
   openDir: (d) => ipcRenderer.invoke('shell:openDir', d),
   seedSounds: () => ipcRenderer.invoke('sounds:seed'),

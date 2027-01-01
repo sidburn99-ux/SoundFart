@@ -774,6 +774,36 @@ function resolveDevices() {
   pick('micId', 'micLabel', audio.devices.inp, null, 'default');
 }
 
+// ---------- Linux : verification des peripheriques au lancement ----------
+function showDeviceReport(problems) {
+  const text = problems.map((p) => '• ' + t(p)).join('\n');
+  uiLog('verification peripheriques : ' + text);
+  // ne jamais remplacer une fenetre deja ouverte (enregistreur, reglages)
+  if (modalClose) { toast(text, 'warn'); return; }
+  modal(t('Réglages audio à corriger'), [el('div', { text, style: 'white-space: pre-line' })], [
+    { label: t('Revérifier'), onclick: (c) => { c(); checkDevices(); } },
+    { label: t('OK'), kind: 'primary', onclick: (c) => c() },
+  ]);
+}
+
+async function checkDevices(waitingDiscord) {
+  try {
+    const s = cfg.settings;
+    const r = await window.sf.linuxAudioDiagnose();
+    const problems = [...r.problems];
+    if (!/soundfart/i.test(s.cableLabel || '')) problems.unshift('Dans SoundFart, la sortie Discord doit être SoundFart-Cable.');
+    if (s.cableId && s.cableId === s.monId) problems.unshift('Dans SoundFart, choisis ton casque en écoute locale, pas le câble.');
+    if (!s.autoSwitchMic) problems.unshift('Dans SoundFart, active « Bascule micro automatique ».');
+    if (r.discord || !waitingDiscord) {
+      if (problems.length) showDeviceReport(problems);
+      else if (r.discord) toast(t('Audio vérifié : SoundFart et Discord sont bien réglés.'));
+      else toast(t('SoundFart est prêt. Discord sera vérifié quand tu seras en vocal.'));
+    }
+    // Discord pas encore en vocal : on revient voir, puis un seul verdict.
+    if (r.ok && !r.discord) setTimeout(() => checkDevices(true), 10000);
+  } catch (e) { logErr('checkDevices', e); }
+}
+
 // ---------- VB-CABLE : ecran d'accueil + bandeau ----------
 // VB-CABLE n'est ni embarque ni installe par SoundFart (licence VB-Audio) :
 // l'utilisateur l'installe depuis vb-audio.com/Cable. On detecte les
@@ -1833,7 +1863,10 @@ async function init() {
   updateCableUi();
   showCableScreen();
   updateStorageUi();
-  if (cablePresent()) runAutoSetup();
+  (async () => {
+    if (cablePresent()) await runAutoSetup();
+    if (IS_LINUX) await checkDevices();
+  })();
   window.sf.onMicWatchOff && window.sf.onMicWatchOff(() => {
     toast(t('Entrée micro modifiée pendant la session — surveillance auto suspendue (réglages → surveillance micro).'), 'warn');
   });

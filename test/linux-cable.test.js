@@ -399,3 +399,21 @@ test('linux : repair() recharge le loopback disparu, puis plus après restore', 
   await cable.restore();
   assert.equal(await cable.repair(), false);
 });
+
+test('linux : diagnose() signale un Discord réglé sur le mauvais micro et la mauvaise sortie', async () => {
+  const j = (v) => ({ stdout: JSON.stringify(v), stderr: '' });
+  const app = { 'application.name': 'WEBRTC VoiceEngine' };
+  const exec = makeExec({
+    '-f json list sources': j([{ index: 1, name: 'soundfart_micro' }, { index: 2, name: 'RDPSource' }]),
+    '-f json list sinks': j([{ index: 5, name: 'soundfart_cable' }]),
+    '-f json list source-outputs': j([{ source: 2, properties: app }]),
+    '-f json list sink-inputs': j([{ sink: 5, properties: app }]),
+    'list short modules': { stdout: '3\tmodule-loopback\tsource=RDPSource sink=soundfart_cable\t\n', stderr: '' },
+    'get-default-source': { stdout: 'soundfart_micro\n', stderr: '' },
+  });
+  const { cable } = makeCable(exec, 'linux');
+  const r = await cable.diagnose();
+  assert.equal(r.discord, true);
+  assert.equal(r.problems.length, 2);
+  assert.ok(!exec.calls.some((c) => /^(set-|load-|unload-)/.test(c.args[0])));
+});

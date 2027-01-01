@@ -343,9 +343,43 @@ function createLinuxCable(deps) {
     return { ok: true, changed: true, device: fb };
   }
 
+  // Lecture seule : ce que le serveur audio ET Discord utilisent vraiment.
+  // discord = false tant que Discord n'est pas en vocal (aucun flux visible).
+  async function diagnose() {
+    if (!IS_LINUX) return { ok: false, problems: [], discord: false };
+    const problems = [];
+    try {
+      const list = async (kind) => JSON.parse((await execFileTracked('pactl', ['-f', 'json', 'list', kind],
+        { timeout: 5000, env: { ...process.env, LC_ALL: 'C' } })).stdout || '[]');
+      const sources = await list('sources');
+      const sinks = await list('sinks');
+      const modules = String((await pactl(['list', 'short', 'modules'])).stdout || '');
+      if (!sinks.some((s) => s.name === SINK_NAME)) problems.push('Le câble SoundFart-Cable n’existe pas.');
+      if (!sources.some((s) => s.name === MIC())) problems.push('Le micro virtuel SoundFart-Micro n’existe pas.');
+      if (!/module-loopback\t[^\n]*sink=soundfart_cable\b/.test(modules)) problems.push('Ton micro n’est pas relié au câble (micro débranché ?).');
+      if ((await defaultSource()) !== MIC()) problems.push('L’entrée par défaut de Linux n’est pas SoundFart-Micro.');
+
+      const isDiscord = (x) => /discord|vesktop|webrtc voiceengine/i.test(
+        [x.properties && x.properties['application.name'], x.properties && x.properties['application.process.binary']].join(' '));
+      const rec = (await list('source-outputs')).filter(isDiscord);
+      const play = (await list('sink-inputs')).filter(isDiscord);
+      const nameOf = (all, index) => (all.find((s) => s.index === index) || {}).name;
+      if (rec.some((r) => ![MIC(), MONITOR()].includes(nameOf(sources, r.source)))) {
+        problems.push('Discord n’écoute pas SoundFart-Micro : mets son périphérique d’entrée sur « Défaut ».');
+      }
+      if (play.some((p) => nameOf(sinks, p.sink) === SINK_NAME)) {
+        problems.push('La sortie de Discord est sur SoundFart-Cable : choisis ton casque.');
+      }
+      return { ok: true, problems, discord: rec.length > 0 };
+    } catch (e) {
+      return { ok: false, problems: [pactlErr(e)], discord: false };
+    }
+  }
+
+  H('linux:diagnose', () => diagnose());
   H('linux:audioStatus', () => status());
   H('linux:ensureCable', () => ensure());
-  return { status, ensure, switchMic, restore, restoreSync, forceOffCable, defaultSource, defaultSink, repair, hasMarker: () => !!readMarker(), SINK_NAME, SINK_DESC, MONITOR, MIC };
+  return { status, ensure, switchMic, restore, restoreSync, forceOffCable, defaultSource, defaultSink, repair, diagnose, hasMarker: () => !!readMarker(), SINK_NAME, SINK_DESC, MONITOR, MIC };
 }
 
 module.exports = { createLinuxCable };
