@@ -786,7 +786,15 @@ async function runAutoSetup() {
   try {
     const r = await window.sf.audioAutoSetup({ enabled: cfg.settings.autoSwitchMic, cableLabel: cfg.settings.cableLabel });
     if (!r) return;
-    if (r.changed) toast(t('Entrée micro basculée sur {dev} (restaurée à la fermeture).', { dev: r.device }));
+    if (r.changed) {
+      toast(t('Entrée micro basculée sur {dev} (restaurée à la fermeture).', { dev: r.device }));
+      // WirePlumber re-cible les streams de capture existants sur la
+      // nouvelle source par défaut : sans reconstruction, le micro de
+      // l'app se retrouvait sur soundfart_cable.monitor (boucle de
+      // larsen, vraie voix jamais capturee). applyAudio recree le
+      // stream epingle sur le vrai peripherique (target.object).
+      applyAudio().catch((e) => logErr('applyAudio post-bascule', e));
+    }
     else if (r.stuckCable) {
       uiLog('entrees deja sur le cable sans marqueur — proposition de reparation');
       if (await confirmBox(t(IS_LINUX ? 'Entrée micro coincée sur le câble' : 'Entrée micro coincée sur CABLE Output'),
