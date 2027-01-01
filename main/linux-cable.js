@@ -6,9 +6,13 @@
 // dupliqué. Le sink est CONSERVÉ entre les lancements — on ne touche
 // jamais au module d'un autre processus, donc pas de déchargement.
 //
-// Bascule micro (équivalent Linux d'AudioEndpoint.exe) : la source par
-// défaut PulseAudio passe sur <sink>.monitor pour que Discord — qui suit
-// la source par défaut — capte le mix sons+micro. Marqueur JSON + guard
+// Bascule micro (équivalent Linux d'AudioEndpoint.exe) : le mélange
+// voix+sons est fait par le SERVEUR audio, pas par le renderer —
+// module-remap-source crée 'soundfart_micro' (miroir du monitor du
+// câble) et module-loopback envoie le vrai micro dans le sink. La source
+// par défaut passe sur soundfart_micro : Discord — qui suit la source
+// par défaut — capte voix+sons sans aucun getUserMedia (donc sans
+// risque de re-ciblage WirePlumber ni de boucle). Marqueur JSON + guard
 // détaché (shell) pour restauration même après crash, comme audio-restore.
 const fs = require('fs');
 function createLinuxCable(deps) {
@@ -100,8 +104,12 @@ function createLinuxCable(deps) {
     }
   }
 
-  // ---------- bascule micro : source par défaut -> <sink>.monitor ----------
+  // ---------- bascule micro : source par défaut -> micro virtuel mixé ----------
   const MONITOR = () => SINK_NAME + '.monitor';
+  // Micro virtuel (voix + sons) : c'est la source que Discord doit capter.
+  const MIC_NAME = 'soundfart_micro';
+  const MIC = () => MIC_NAME;
+  const realMic = (n) => !!n && !/\.monitor$/.test(n) && !/soundfart/i.test(n);
   const markerFile = () => (deps.markerFile ? deps.markerFile() : null);
   const myPid = () => (deps.pid != null ? deps.pid : process.pid);
 
@@ -161,13 +169,35 @@ function createLinuxCable(deps) {
   }
   const setDefaultSource = (name) => pactl(['set-default-source', String(name)], 10000);
 
+  // Décharge tous les modules micro SoundFart (reconnus par leurs
+  // arguments, donc aussi ceux d'une session morte). Le null-sink est
+  // conservé : il ne matche aucun motif.
+  async function unloadMix() {
+    const out = await pactl(['list', 'short', 'modules']);
+    for (const line of String((out && out.stdout) || '').split(/\r?\n/)) {
+      const [id, name, args] = line.split('\t');
+      const ours = (name === 'module-loopback' && /sink=soundfart_cable\b/.test(args || ''))
+        || (name === 'module-remap-source' && /source_name=soundfart_micro\b/.test(args || ''));
+      if (ours) await pactl(['unload-module', id]);
+    }
+  }
+  // Mélange fait par le serveur audio : vrai micro -> câble -> soundfart_micro.
+  async function loadMix(mic) {
+    await unloadMix();
+    await pactl(['load-module', 'module-remap-source', 'master=' + MONITOR(),
+      'source_name=' + MIC_NAME, 'source_properties=device.description=SoundFart-Micro']);
+    await pactl(['load-module', 'module-loopback', 'source=' + mic, 'sink=' + SINK_NAME,
+      'latency_msec=30', 'source_dont_move=true', 'sink_dont_move=true']);
+  }
+
   // Garde externe : si l'app meurt sans restauration (kill, crash), le
   // guard détaché (sh) attend la mort du parent puis rend la source
   // d'origine — même rôle que 'AudioEndpoint guard' sous Windows.
   const guardPids = new Set();
   function spawnGuard(source) {
     if (!deps.spawn || !source) return;
-    const script = 'while kill -0 "$1" 2>/dev/null; do sleep 2; done; pactl set-default-source "$2" 2>/dev/null';
+    const script = 'while kill -0 "$1" 2>/dev/null; do sleep 2; done; pactl set-default-source "$2" 2>/dev/null; '
+      + 'pactl list short modules | grep -E "sink=soundfart_cable|source_name=soundfart_micro" | cut -f1 | while read -r i; do pactl unload-module "$i"; done';
     try {
       const g = deps.spawn('sh', ['-c', script, 'sf-linux-mic-guard', String(myPid()), source],
         { detached: true, stdio: 'ignore' });
@@ -195,6 +225,7 @@ function createLinuxCable(deps) {
       try { await setDefaultSource(m.source); log('[linux-cable] source micro restaurée -> ' + m.source); }
       catch (e) { log('[linux-cable] restore: ' + pactlErr(e), 'warn'); }
     }
+    try { await unloadMix(); } catch (e) { log('[linux-cable] unload: ' + pactlErr(e), 'warn'); }
     clearMarker();
     return true;
   }
@@ -206,6 +237,15 @@ function createLinuxCable(deps) {
     if (m.source && deps.execFileSync) {
       try { deps.execFileSync('pactl', ['set-default-source', String(m.source)], { timeout: 3000 }); }
       catch (e) { log('[linux-cable] restoreSync: ' + (e && e.message), 'warn'); }
+    }
+    if (deps.execFileSync) {
+      try {
+        const out = String(deps.execFileSync('pactl', ['list', 'short', 'modules'], { timeout: 3000 }) || '');
+        for (const line of out.split(/\r?\n/)) {
+          if (!/sink=soundfart_cable\b|source_name=soundfart_micro\b/.test(line)) continue;
+          deps.execFileSync('pactl', ['unload-module', line.split('\t')[0]], { timeout: 3000 });
+        }
+      } catch (e) { log('[linux-cable] unloadSync: ' + (e && e.message), 'warn'); }
     }
     clearMarker();
     return true;
@@ -224,56 +264,49 @@ function createLinuxCable(deps) {
       }
       const st = await ensure();
       if (!st.ok) return { ok: false, err: st.error || 'câble Linux indisponible' };
-      const mon = MONITOR();
       const srcs = await names('sources');
-      if (!srcs.has(mon)) return { ok: false, err: 'monitor du câble absent : ' + mon };
+      if (!srcs.has(MONITOR())) return { ok: false, err: 'monitor du câble absent : ' + MONITOR() };
       const cur = await defaultSource();
-      if (cur === mon) {
-        const m = readMarker();
-        if (!m) {
-          // Déjà sur le monitor sans marqueur : état coincé d'une session
-          // morte (comme stuckCable Windows) — le renderer proposera la
-          // réparation via audio:restore force.
-          return { ok: true, changed: false, device: mon, stuckCable: true };
-        }
-        if (m.owner !== myPid()) {
-          // Marqueur d'une session morte : on l'adopte et on respawn un
-          // guard pour ce pid (sinon kill -> micro coincé sur le monitor).
-          try { writeMarker({ ...m, owner: myPid() }); spawnGuard(m.source); } catch {}
-        }
-        return { ok: true, changed: false, device: mon };
+      const ours = cur === MIC() || cur === MONITOR();
+      const m = readMarker();
+      // Coincé sur notre micro sans savoir d'où l'on vient : réparation manuelle.
+      if (ours && !(m && realMic(m.source))) {
+        return { ok: true, changed: false, device: cur, stuckCable: true };
       }
-      // État incohérent éventuel : un marqueur orphelin est restauré avant
-      // de mémoriser la nouvelle source (priorité au retour propre).
-      if (readMarker()) await restore();
-      writeMarker({ source: cur || '', owner: myPid() });
-      await setDefaultSource(mon);
-      spawnGuard(readMarker() && readMarker().source);
-      log('[linux-cable] source micro basculée -> ' + mon + ' (était ' + (cur || '?') + ')');
-      return { ok: true, changed: true, device: mon };
+      const source = ours ? m.source : cur;
+      if (!realMic(source)) return { ok: false, err: 'choisis ton vrai micro comme entrée par défaut de Linux' };
+      if (!srcs.has(source)) return { ok: false, err: 'micro introuvable : ' + source };
+      killGuards();
+      writeMarker({ source, owner: myPid() });
+      spawnGuard(source); // avant le chargement : un crash au milieu est rattrapé
+      await loadMix(source);
+      await setDefaultSource(MIC());
+      log('[linux-cable] micro virtuel actif : ' + source + ' + sons -> ' + MIC());
+      return { ok: true, changed: cur !== MIC(), device: MIC() };
     } catch (e) {
       return { ok: false, err: pactlErr(e) };
     }
   }
 
   // Force sans marqueur : la source par défaut est coincée sur le monitor
-  // (crash session précédente) — on la rebascule sur la 1re source non
-  // câble/non-monitor. Réparation explicite demandée par l'utilisateur,
-  // jamais automatique (même règle que chooseRestoreIds Windows).
+  // ou le micro virtuel (crash session précédente) — on la rebascule sur
+  // la 1re source non câble/non-monitor. Réparation explicite demandée
+  // par l'utilisateur, jamais automatique (règle chooseRestoreIds Windows).
   async function forceOffCable() {
     const cur = await defaultSource();
-    if (cur !== MONITOR()) return { ok: true, changed: false };
+    if (cur !== MONITOR() && cur !== MIC()) return { ok: true, changed: false };
     const srcs = await names('sources');
-    const fb = [...srcs].find((n) => n && n !== MONITOR() && !/\.monitor$/.test(n) && !/soundfart/i.test(n));
+    const fb = [...srcs].find(realMic);
     if (!fb) return { ok: false, err: 'aucune source micro non-câble trouvée' };
     await setDefaultSource(fb);
+    await unloadMix();
     log('[linux-cable] force : source micro débloquée -> ' + fb);
     return { ok: true, changed: true, device: fb };
   }
 
   H('linux:audioStatus', () => status());
   H('linux:ensureCable', () => ensure());
-  return { status, ensure, switchMic, restore, restoreSync, forceOffCable, defaultSource, defaultSink, hasMarker: () => !!readMarker(), SINK_NAME, SINK_DESC, MONITOR };
+  return { status, ensure, switchMic, restore, restoreSync, forceOffCable, defaultSource, defaultSink, hasMarker: () => !!readMarker(), SINK_NAME, SINK_DESC, MONITOR, MIC };
 }
 
 module.exports = { createLinuxCable };

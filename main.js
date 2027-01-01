@@ -1404,9 +1404,9 @@ async function watchdogMic() {
 }
 
 // Watchdog Linux : même règle que Windows — si la source par défaut n'est
-// plus le monitor du câble alors qu'une bascule est active (marqueur),
-// c'est un choix externe -> surveillance suspendue pour la session, jamais
-// de re-bascule forcée.
+// plus le micro virtuel soundfart_micro (voix+sons mélangés côté serveur)
+// alors qu'une bascule est active (marqueur), c'est un choix externe ->
+// surveillance suspendue pour la session, jamais de re-bascule forcée.
 async function watchdogMicLinux() {
   if (watchdogBusy) return;
   watchdogBusy = true;
@@ -1418,11 +1418,11 @@ async function watchdogMicLinux() {
     if (st.autoSwitchMic !== undefined && st.autoSwitchMic !== true) return;
     if (st.watchdogMic !== undefined && st.watchdogMic !== true) return;
     const cur = await linuxCable.defaultSource();
-    const mon = linuxCable.MONITOR();
-    if (cur && cur !== mon && !micSwitching) {
+    const mic = linuxCable.MIC();
+    if (cur && cur !== mic && !micSwitching) {
       micWatchSuspended = true;
       log('[mic-watchdog linux] source modifiee hors SoundFart -> surveillance suspendue pour la session', 'warn');
-      if (win && !win.isDestroyed()) { try { win.webContents.send('sf:micWatchOff', mon); } catch (e) { log('[mic-watchdog linux] send micWatchOff: ' + (e && e.message), 'warn'); } }
+      if (win && !win.isDestroyed()) { try { win.webContents.send('sf:micWatchOff', mic); } catch (e) { log('[mic-watchdog linux] send micWatchOff: ' + (e && e.message), 'warn'); } }
     }
   } catch (e) { log('[mic-watchdog linux] ' + (e && e.message), 'warn'); }
   finally { watchdogBusy = false; }

@@ -244,7 +244,7 @@ function settingsModal() {
   // SANS effet jusqu'au prochain apply — no-op silencieux. Appliquer
   // relit voiceLvl.value (ligne ~380).
   const autoMic = el('input', { type: 'checkbox', checked: !!s.autoSwitchMic, title: t(IS_LINUX
-    ? 'Au lancement, la source micro Linux bascule sur « SoundFart Cable » (monitor) — Discord capte ta voix via le câble — puis revient à ta source à la fermeture ou en cas de crash.'
+    ? 'Au lancement, Linux mélange ta voix et les sons de SoundFart dans un micro virtuel « SoundFart-Micro » et en fait la source par défaut — Discord (« Défaut » en entrée) capte les deux. La source revient à la tienne à la fermeture ou en cas de crash.'
     : 'Au lancement, l\'entrée micro Windows bascule sur « CABLE Output » (pour que Discord capte ta voix via le câble), puis revient à ton vrai micro à la fermeture ou en cas de crash.') });
   const watchMic = el('input', { type: 'checkbox', checked: s.watchdogMic !== false, title: t('Revérifie périodiquement que l\'entrée micro est toujours sur le câble. Se met en pause pour la session si tu changes le micro toi-même (Discord inclus).') });
 
@@ -388,20 +388,27 @@ function settingsModal() {
         ? t('⚠ Écoute locale = sortie Discord : tu risks une boucle/écho — choisis un périphérique différent.')
         : t('Choisis ton casque/écoute habituelle — pas un périphérique « CABLE » (boucle).')),
     ]},
-    { cat: t('Audio'), icon: '🎙', label: t('Micro & voix'), desc: t('Le micro est capté séparément des sons : son volume ne suit PAS le curseur master (réglage système/Discord). Le traitement vocal n\'agit que sur ta voix, jamais sur les sons.'), nodes: [
-      field(t('Mon micro'), micSel, t('Le vrai micro est ★ ; les périphériques virtuels (CABLE Output, Voicemeeter, monitors…) sont ⚠ déconseillés ici.')),
-      el('label', { class: 'check' }, mix,
-        el('span', { text: t('Mixer mon micro dans la sortie Discord (sinon tes potes n\'entendent que les sons). Décoche si tu utilises « Écouter ce périphérique » de ton système.') })),
+    { cat: t('Audio'), icon: '🎙', label: t('Micro & voix'), desc: t(IS_LINUX
+      ? 'Sur Linux, ta voix et les sons sont mélangés par le serveur audio (PipeWire) : pas de réglage micro ici — la source par défaut de Linux fait foi.'
+      : 'Le micro est capté séparément des sons : son volume ne suit PAS le curseur master (réglage système/Discord). Le traitement vocal n\'agit que sur ta voix, jamais sur les sons.'), nodes: [
+      // Linux : micSel/mix/voiceDsp n'ont pas d'effet — le mixage voix+sons
+      // est assuré par module-loopback + remap-source (main/linux-cable.js)
+      // sur la source par défaut Linux, sans capture Web Audio.
+      ...(IS_LINUX ? [] : [
+        field(t('Mon micro'), micSel, t('Le vrai micro est ★ ; les périphériques virtuels (CABLE Output, Voicemeeter, monitors…) sont ⚠ déconseillés ici.')),
+        el('label', { class: 'check' }, mix,
+          el('span', { text: t('Mixer mon micro dans la sortie Discord (sinon tes potes n\'entendent que les sons). Décoche si tu utilises « Écouter ce périphérique » de ton système.') })),
+      ]),
       ...(IS_LINUX ? [
         field(t('Bascule micro automatique'), el('label', { class: 'check' }, autoMic,
-          el('span', { text: t('Au lancement, la source micro par défaut de Linux passe sur « SoundFart Cable » (monitor) et revient à ta source à la fermeture — Discord capte alors tes sons ET ta voix. Dans Discord, choisis « Défaut » comme périphérique d\'entrée.') }))),
+          el('span', { text: t('Au lancement, Linux crée un micro virtuel « SoundFart-Micro » qui mélange ta voix et les sons, et en fait la source par défaut — Discord (« Défaut » en entrée) reçoit les deux. Le mélange revient à ta source à la fermeture ou en cas de crash.') }))),
         field(t('Surveillance micro automatique'), el('label', { class: 'check' }, watchMic,
           el('span', { text: t('Pendant que SoundFart tourne, revérifie que la source micro est toujours sur le câble. Si tu la changes toi-même (ou qu\'une app le fait), la surveillance se met en pause jusqu\'au prochain lancement.') }))),
-        field(t('Récupération micro'), el('button', { class: 'ghost', text: t('Restaurer ma source micro'), title: t('Force le retour de la source micro par défaut sur ton vrai micro — à utiliser si elle est restée bloquée sur le monitor du câble (crash, coupure).'), onclick: () => {
+        field(t('Récupération micro'), el('button', { class: 'ghost', text: t('Restaurer ma source micro'), title: t('Force le retour de la source micro par défaut sur ton vrai micro — à utiliser si elle est restée bloquée sur « SoundFart-Micro » (crash, coupure).'), onclick: () => {
             window.sf.restoreMic(true);
             toast(t('Restauration de la source micro demandée — si elle était bloquée sur le câble, elle revient sur ton micro.'), 'info');
           } }),
-          t('À utiliser si ta source Linux est restée bloquée sur le monitor du câble (coupure, crash). Ramène la source par défaut sur ton vrai micro.')),
+          t('À utiliser si ta source Linux est restée bloquée sur « SoundFart-Micro » (coupure, crash). Ramène la source par défaut sur ton vrai micro.')),
       ] : [
         field(t('Bascule micro automatique'), el('label', { class: 'check' }, autoMic,
           el('span', { text: t('Au lancement, SEUL le micro (entrée Windows) passe sur « CABLE Output » et revient à ton micro à la fermeture — tes sorties (Discord, écoute locale) restent sur tes périphériques habituels. Dans Discord, choisis « Défaut » comme périphérique d\'entrée pour que ça suive.') }))),
@@ -413,11 +420,13 @@ function settingsModal() {
           } }),
           t('À utiliser si ton micro Windows est resté bloqué sur « CABLE Output » (coupure, crash). Ramène l\'entrée sur ton vrai micro.')),
       ]),
-      field(t('Traitement vocal'), el('label', { class: 'check' }, voiceDsp,
-        el('span', { text: t('Réduction de bruit et écho sur la voix uniquement — n\'affecte pas les sons. Le gain micro reste indépendant du volume general.') })),
-        t('Agit sur le micro envoyé à Discord : annulation d\'écho, suppression de bruit et filtre passe-bande (coupe les graves de clavier et le souffle). Décoche si ta voix sonne étouffée ou si tu utilises déjà un filtre Discord/Teams.')),
-      field(t('Intensité'), el('div', { class: 'row' }, voiceLvl),
-        t('Léger = peu de coupe · Normal = équilibré · Fort = clavier/fond atténué · Max = voix très filtrée (bande passante étroite — testez sur Discord).')),
+      ...(IS_LINUX ? [] : [
+        field(t('Traitement vocal'), el('label', { class: 'check' }, voiceDsp,
+          el('span', { text: t('Réduction de bruit et écho sur la voix uniquement — n\'affecte pas les sons. Le gain micro reste indépendant du volume general.') })),
+          t('Agit sur le micro envoyé à Discord : annulation d\'écho, suppression de bruit et filtre passe-bande (coupe les graves de clavier et le souffle). Décoche si ta voix sonne étouffée ou si tu utilises déjà un filtre Discord/Teams.')),
+        field(t('Intensité'), el('div', { class: 'row' }, voiceLvl),
+          t('Léger = peu de coupe · Normal = équilibré · Fort = clavier/fond atténué · Max = voix très filtrée (bande passante étroite — testez sur Discord).')),
+      ]),
     ]},
     { cat: t('Bibliothèque'), icon: '📚', label: t('Bibliothèque'), desc: t('Niveaux de lecture des sons : normalisation loudness (mesurée en interne, fichiers jamais modifiés) et durée maximale jouée.'), nodes: [
       field(t('Niveaux audio'), el('div', {},

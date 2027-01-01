@@ -597,7 +597,11 @@ async function applyAudioInner() {
   }
   // Mixage micro requis des que la bascule auto est active : sinon Discord n'entend que les
   // sons, jamais la voix. micMix reste un interrupteur manuel complementaire.
-  const micMixOn = s.micMix || s.autoSwitchMic;
+  // Linux : le mixage voix+sons est fait par le serveur audio (module-loopback
+  // + remap-source dans main/linux-cable.js) — JAMAIS de getUserMedia ici,
+  // sinon la voix entrerait en double dans le câble et WirePlumber pourrait
+  // re-cibler le stream sur le monitor (boucle).
+  const micMixOn = !IS_LINUX && (s.micMix || s.autoSwitchMic);
   if (micMixOn) {
     let micPendingStream = null; // getUserMedia reussi mais graphe en echec : a stopper
     try {
@@ -1749,7 +1753,7 @@ async function init() {
       // non virtuel — jamais sur 'default'/virtuel seul (larsen CABLE).
       const micCandidate = (s.micId && s.micId !== 'default') ||
         inpNow.some((d) => d.deviceId !== 'default' && !VIRTUAL_RE.test(d.label || ''));
-      const needMic = (s.micMix || s.autoSwitchMic) && !audio.micStream && inpChanged && micCandidate;
+      const needMic = !IS_LINUX && (s.micMix || s.autoSwitchMic) && !audio.micStream && inpChanged && micCandidate;
       // Un seul rebuild par evenement : le cable qui apparait change souvent
       // cableId/micId dans le MEME devicechange — deux applyAudio()
       // serialises coupaient l'audio deux fois et pouvaient faire echouer

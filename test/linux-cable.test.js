@@ -186,6 +186,7 @@ const os = require('os');
 const path = require('path');
 
 const MON = 'soundfart_cable.monitor';
+const MIC = 'soundfart_micro';
 const SRC_OK = '0\tsoundfart_cable.monitor\tmodule-null-sink.c\ts16le 2ch 48000Hz\n'
   + '1\tRDPSource\talsa_input\ts16le 2ch 48000Hz\n'
   + '2\talsa_input.usb\talsa_input\ts16le 2ch 48000Hz\n';
@@ -224,19 +225,43 @@ function micTable(defaultSource) {
   };
 }
 
-test('linux : switchMic(true) bascule la source par défaut + marqueur + guard', async () => {
+test('linux : switchMic(true) crée le micro virtuel + bascule la source + marqueur + guard', async () => {
   const exec = makeExec(micTable('RDPSource'));
   const { cable, marker, spawned } = makeCableMic(exec);
   const r = await cable.switchMic(true);
-  assert.deepEqual(r, { ok: true, changed: true, device: MON });
+  assert.deepEqual(r, { ok: true, changed: true, device: MIC });
+  // Mélange côté serveur : remap-source (monitor -> soundfart_micro)
+  // puis loopback (vrai micro -> sink câble).
+  const loads = exec.calls.filter((c) => c.args[0] === 'load-module').map((c) => c.args.slice(1));
+  assert.deepEqual(loads, [
+    ['module-remap-source', 'master=' + MON, 'source_name=' + MIC, 'source_properties=device.description=SoundFart-Micro'],
+    ['module-loopback', 'source=RDPSource', 'sink=soundfart_cable', 'latency_msec=30', 'source_dont_move=true', 'sink_dont_move=true'],
+  ]);
   const set = exec.calls.find((c) => c.args[0] === 'set-default-source');
-  assert.deepEqual(set.args, ['set-default-source', MON]);
+  assert.deepEqual(set.args, ['set-default-source', MIC]);
   const m = JSON.parse(fs.readFileSync(marker, 'utf-8'));
   assert.deepEqual(m, { source: 'RDPSource', owner: 4242 });
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].args[0], '-c');
   assert.ok(spawned[0].args[1].includes('pactl set-default-source'));
+  // Le guard détaché nettoie aussi les modules de mixage après crash.
+  assert.ok(spawned[0].args[1].includes('unload-module'));
   assert.deepEqual(spawned[0].args.slice(2), ['sf-linux-mic-guard', '4242', 'RDPSource']);
+});
+
+test('linux : switchMic(true) décharge les anciens modules de mixage', async () => {
+  const table = micTable('RDPSource');
+  table['list short modules'] = { stdout:
+    '7\tmodule-loopback\tsource=alsa_input.old sink=soundfart_cable latency_msec=30\n'
+    + '9\tmodule-remap-source\tmaster=soundfart_cable.monitor source_name=soundfart_micro\n'
+    + '3\tmodule-null-sink\tsink_name=soundfart_cable\n'
+    + '5\tmodule-loopback\tsource=alsa_input.autre sink=alsa_output.pci\n', stderr: '' };
+  const exec = makeExec(table);
+  const { cable } = makeCableMic(exec);
+  const r = await cable.switchMic(true);
+  assert.equal(r.ok, true);
+  const unloads = exec.calls.filter((c) => c.args[0] === 'unload-module').map((c) => c.args[1]);
+  assert.deepEqual(unloads.sort(), ['7', '9']); // ni le null-sink (3) ni l'autre loopback (5)
 });
 
 test('linux : switchMic(false) restaure la source mémorisée et consomme le marqueur', async () => {
@@ -267,15 +292,29 @@ test('linux : switchMic(true) déjà sur monitor sans marqueur -> stuckCable', a
   assert.equal(spawned.length, 0);
 });
 
-test('linux : switchMic(true) adopte un marqueur orphelin (owner mort)', async () => {
+test('linux : switchMic(true) sur monitor avec marqueur orphelin -> migration vers micro virtuel', async () => {
+  // Ancienne version : source par défaut = monitor. Nouveau code : on
+  // adopte la source mémorisée et on bascule sur soundfart_micro.
   const exec = makeExec(micTable('soundfart_cable.monitor'));
   const { cable, marker, spawned } = makeCableMic(exec);
   fs.writeFileSync(marker, JSON.stringify({ source: 'RDPSource', owner: 1111 }));
   const r = await cable.switchMic(true);
-  assert.deepEqual(r, { ok: true, changed: false, device: MON });
+  assert.deepEqual(r, { ok: true, changed: true, device: MIC });
   const m = JSON.parse(fs.readFileSync(marker, 'utf-8'));
   assert.equal(m.owner, 4242);
   assert.equal(spawned.length, 1);
+  const set = exec.calls.find((c) => c.args[0] === 'set-default-source');
+  assert.deepEqual(set.args, ['set-default-source', MIC]);
+});
+
+test('linux : switchMic(true) déjà sur soundfart_micro avec marqueur -> idempotent', async () => {
+  const table = micTable('soundfart_micro');
+  table['list short sources'] = { stdout: SRC_OK + '3\tsoundfart_micro\tmodule-remap-source\ts16le 2ch 48000Hz\n', stderr: '' };
+  const exec = makeExec(table);
+  const { cable, marker } = makeCableMic(exec);
+  fs.writeFileSync(marker, JSON.stringify({ source: 'RDPSource', owner: 4242 }));
+  const r = await cable.switchMic(true);
+  assert.deepEqual(r, { ok: true, changed: false, device: MIC });
 });
 
 test('linux : switchMic(true) monitor absent -> erreur explicite', async () => {
