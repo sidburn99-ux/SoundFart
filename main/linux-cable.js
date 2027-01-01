@@ -125,11 +125,37 @@ function createLinuxCable(deps) {
     try { fs.unlinkSync(f); } catch {}
   }
 
+  // pipewire-pulse : 'pactl get-default-X' ne sait pas nommer le monitor
+  // d'un null-sink — pour soundfart_cable.monitor il retombe sur la 1re
+  // vraie source (ex. le G930) alors que le routage reel suit la metadata
+  // WirePlumber 'default.audio.X' (qui porte le nom du NODE : soundfart_cable,
+  // alsa_input...). On lit donc la metadata en priorite, pactl en repli
+  // (PulseAudio pur n'a pas de pw-metadata).
+  async function wpDefaultNode(kind) {
+    try {
+      const out = await execFileTracked('pw-metadata', ['-n', 'default'], { timeout: 5000 });
+      const text = String((out && out.stdout) || '');
+      const m = new RegExp("key:'default\\.audio\\." + kind + "'\\s+value:'([^']+)'").exec(text);
+      if (!m) return null;
+      const j = JSON.parse(m[1]);
+      return (j && typeof j.name === 'string' && j.name) || null;
+    } catch { return null; }
+  }
+
   async function defaultSource() {
+    const node = await wpDefaultNode('source');
+    if (node) {
+      const srcs = await names('sources');
+      if (srcs.has(node)) return node;
+      const mon = node + '.monitor';
+      if (srcs.has(mon)) return mon;
+    }
     const out = await pactl(['get-default-source']);
     return String((out && out.stdout) || '').trim() || null;
   }
   async function defaultSink() {
+    const node = await wpDefaultNode('sink');
+    if (node) return node;
     const out = await pactl(['get-default-sink']);
     return String((out && out.stdout) || '').trim() || null;
   }

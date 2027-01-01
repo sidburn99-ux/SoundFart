@@ -801,9 +801,15 @@ async function runAutoSetup() {
   } catch (e) { logErr('audioAutoSetup', e); }
 }
 
-// Sous Linux aucun cable virtuel VB-CABLE n'est gere : on retourne
-// toujours « absent » pour ne jamais declencher l'ecran d'installation.
-const cablePresent = () => !IS_LINUX && (audio.devicesDegraded || audio.devices.out.some((d) => /cable/i.test(d.label)));
+// Linux : le « câble » est le null-sink soundfart_cable (module-null-sink
+// via pactl, cree par linuxAudioEnsure avant le 1er refresh). Il apparait
+// dans enumerateDevices comme sortie « SoundFart-Cable » — la detection
+// par /soundfart/i pilote runAutoSetup, sans quoi la bascule micro auto
+// (linuxCable.switchMic) ne partait jamais. L'ecran d'install VB-CABLE
+// reste impossible : updateCableUi/showCableScreen sont deja gates IS_LINUX.
+const cablePresent = () => IS_LINUX
+  ? (audio.devicesDegraded || (audio.devices.out || []).some((d) => /soundfart/i.test(d.label || '')))
+  : (audio.devicesDegraded || audio.devices.out.some((d) => /cable/i.test(d.label)));
 let cableScreenEl = null;
 
 function cableScreen() {
