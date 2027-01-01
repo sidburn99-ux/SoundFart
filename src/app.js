@@ -8,6 +8,10 @@ const VIRTUAL_RE = window.SFUtils.VIRTUAL_RE;
 // window.plural) — utilisables dans tous les modules charges par index.html.
 // La cle de t() est le texte FRANCAIS source : le fallback est le francais.
 const SFI18n = window.SFI18n;
+// Plateforme exposee par preload (process.platform du main) : les
+// fonctions audio Windows-only (bascule micro CABLE, AudioTap WASAPI,
+// VB-CABLE) sont desactivees proprement sous Linux — voir main.js.
+const IS_LINUX = !!(window.sf && window.sf.platform === 'linux');
 const PALETTE = ['#8b5cf6', '#ec4899', '#f97316', '#22c55e', '#06b6d4', '#eab308', '#ef4444', '#3b82f6'];
 const THUMB_EMOJIS = ['💨', '🔊', '📢', '🎺', '🦖', '🤖', '👽', '🔥', '⚡', '🍕', '🎮', '🏆', '💣', '🧨', '🎉', '😱', '🤣', '🤡', '👻', '🐔', '🐸', '🐵', '🦁', '🐯', '🐙', '🚀', '🌈', '🍔', '🍿', '🎯', '🎲', '🃏', '🎰', '📯', '🎷', '🎸', '🥁', '🎻', '🎤', '📻', '🔔', '⏰', '💎', '🪙', '🎁', '🍩', '🧃', '🥤', '👑', '🃏'];
 
@@ -759,7 +763,9 @@ function resolveDevices() {
     if (!d && fallbackId) d = list.find((x) => x.deviceId === fallbackId);
     if (d) { s[idKey] = d.deviceId; s[lblKey] = d.label; } else { s[idKey] = ''; s[lblKey] = ''; }
   };
-  pick('cableId', 'cableLabel', audio.devices.out, /CABLE Input/i, null);
+  // Linux : le « câble » est le null-sink PulseAudio/PipeWire créé via pactl.
+  // Windows garde VB-CABLE (CABLE Input).
+  pick('cableId', 'cableLabel', audio.devices.out, IS_LINUX ? /soundfart/i : /CABLE Input/i, null);
   pick('monId', 'monLabel', audio.devices.out, null, 'default');
   pick('micId', 'micLabel', audio.devices.inp, null, 'default');
 }
@@ -775,23 +781,43 @@ function resolveDevices() {
 // un etat coincide (entrees deja sur CABLE Output sans marqueur) merite une
 // proposition de reparation explicite — sans ca Discord restait sans micro.
 async function runAutoSetup() {
+  // Bascule micro : Windows = AudioEndpoint (CABLE Output), Linux = pactl
+  // set-default-source sur le monitor du null-sink — même canal IPC.
   try {
     const r = await window.sf.audioAutoSetup({ enabled: cfg.settings.autoSwitchMic, cableLabel: cfg.settings.cableLabel });
     if (!r) return;
-    if (r.changed) toast(t('Entrée micro basculée sur {dev} (restaurée à la fermeture).', { dev: r.device }));
+    if (r.changed) {
+      toast(t('Entrée micro basculée sur {dev} (restaurée à la fermeture).', { dev: r.device }));
+      // WirePlumber re-cible les streams de capture existants sur la
+      // nouvelle source par défaut : sans reconstruction, le micro de
+      // l'app se retrouvait sur soundfart_cable.monitor (boucle de
+      // larsen, vraie voix jamais capturee). applyAudio recree le
+      // stream epingle sur le vrai peripherique (target.object).
+      applyAudio().catch((e) => logErr('applyAudio post-bascule', e));
+    }
     else if (r.stuckCable) {
       uiLog('entrees deja sur le cable sans marqueur — proposition de reparation');
-      if (await confirmBox(t('Entrée micro coincée sur CABLE Output'),
-        t('Windows envoie déjà le micro sur « CABLE Output » sans bascule SoundFart (crash ou ancienne session). Discord risque de ne recevoir aucun micro.\n\nRéparer = rebascule l\'entrée Windows sur ton micro (Logitech G930).'),
+      if (await confirmBox(t(IS_LINUX ? 'Entrée micro coincée sur le câble' : 'Entrée micro coincée sur CABLE Output'),
+        t(IS_LINUX
+          ? 'Linux envoie déjà le micro sur le monitor du câble SoundFart sans bascule SoundFart (crash ou ancienne session). Discord risque de ne recevoir aucun micro.\n\nRéparer = rebascule la source micro par défaut sur ton vrai micro.'
+          : 'Windows envoie déjà le micro sur « CABLE Output » sans bascule SoundFart (crash ou ancienne session). Discord risque de ne recevoir aucun micro.\n\nRéparer = rebascule l\'entrée Windows sur ton micro (Logitech G930).'),
         t('Réparer'))) {
         window.sf.restoreMic(true);
-        toast(t('Entrée micro Windows : restauration demandée…'));
+        toast(t(IS_LINUX ? 'Source micro Linux : restauration demandée…' : 'Entrée micro Windows : restauration demandée…'));
       }
     } else if (!r.ok) toast(t('Bascule micro auto impossible : {err}', { err: r.err }), 'warn');
   } catch (e) { logErr('audioAutoSetup', e); }
 }
 
-const cablePresent = () => audio.devicesDegraded || audio.devices.out.some((d) => /cable/i.test(d.label));
+// Linux : le « câble » est le null-sink soundfart_cable (module-null-sink
+// via pactl, cree par linuxAudioEnsure avant le 1er refresh). Il apparait
+// dans enumerateDevices comme sortie « SoundFart-Cable » — la detection
+// par /soundfart/i pilote runAutoSetup, sans quoi la bascule micro auto
+// (linuxCable.switchMic) ne partait jamais. L'ecran d'install VB-CABLE
+// reste impossible : updateCableUi/showCableScreen sont deja gates IS_LINUX.
+const cablePresent = () => IS_LINUX
+  ? (audio.devicesDegraded || (audio.devices.out || []).some((d) => /soundfart/i.test(d.label || '')))
+  : (audio.devicesDegraded || audio.devices.out.some((d) => /cable/i.test(d.label)));
 let cableScreenEl = null;
 
 function cableScreen() {
@@ -832,12 +858,14 @@ function cableScreen() {
 function updateCableUi() {
   const present = cablePresent();
   const banner = $('#cable-banner');
-  if (banner) banner.hidden = present;
-  if (present && cableScreenEl) { cableScreenEl.remove(); cableScreenEl = null; }
+  // Linux : la banniere « VB-CABLE requis » n'a pas de sens — masquee.
+  if (banner) banner.hidden = IS_LINUX ? true : present;
+  if ((present || IS_LINUX) && cableScreenEl) { cableScreenEl.remove(); cableScreenEl = null; }
   return present;
 }
 
 function showCableScreen() {
+  if (IS_LINUX) return; // VB-CABLE est un pilote Windows
   if (!cablePresent()) cableScreen();
   updateCableUi();
 }
@@ -1097,7 +1125,7 @@ async function applyShortcuts() {
   for (const s of cfg.sounds) if (s.shortcut) entries.push({ key: s.id, accel: s.shortcut });
   try {
     const failed = await window.sf.applyShortcuts(entries);
-    if (failed && failed.length) toast(t('Raccourcis refusés par Windows : {list}', { list: failed.map(fmtAccel).join(', ') }), 'warn');
+    if (failed && failed.length) toast(t('Raccourcis refusés par le système : {list}', { list: failed.map(fmtAccel).join(', ') }), 'warn');
   } catch (e) {
     logErr('shortcuts', e);
   }
@@ -1128,7 +1156,9 @@ function pushSound(s) {
 async function ensureStorageDir() {
   if (cfg.settings.storageDir) return true;
   if (!(await confirmBox(t('Choisis ton dossier de sons'),
-    t('SoundFart y range les fichiers qu\'il crée : sons ajoutés (copiés), imports YouTube, enregistrements et extraits MP3.\n\nExemples : Documents\\SoundFart, E:\\Soundfart, une partition dédiée.'),
+    t(IS_LINUX
+      ? 'SoundFart y range les fichiers qu\'il crée : sons ajoutés (copiés), imports YouTube, enregistrements et extraits MP3.\n\nExemples : ~/SoundFart, /mnt/data/Soundfart, une partition dédiée.'
+      : 'SoundFart y range les fichiers qu\'il crée : sons ajoutés (copiés), imports YouTube, enregistrements et extraits MP3.\n\nExemples : Documents\\SoundFart, E:\\Soundfart, une partition dédiée.'),
     t('Choisir un dossier')))) {
     toast(t('Action annulée : aucun dossier de sons choisi.'), 'warn'); return false;
   }
@@ -1551,7 +1581,7 @@ function crashConsentModal() {
   modal(t('Rapports d\'erreurs anonymisés'), [
     el('p', { text: t('Quand SoundFart plante (erreur JS, crash du moteur audio, fenêtre gelée), il peut envoyer un petit rapport de diagnostic pour m\'aider à corriger les bugs.') }),
     el('ul', {}, [
-      el('li', { text: t('Envoyé : version de SoundFart et de Windows, type d\'erreur, message, stack trace, code de sortie.') }),
+      el('li', { text: t('Envoyé : version de SoundFart et du système, type d\'erreur, message, stack trace, code de sortie.') }),
       el('li', { text: t('Jamais envoyé : tes sons, tes fichiers audio, tes chemins, ta configuration, ton nom d\'utilisateur — les chemins sont remplacés par des placeholders avant tout envoi.') }),
       el('li', { text: t('Utilisation : correction de bugs uniquement. Destination : serveur de collecte privé en HTTPS.') }),
       el('li', { text: t('Facultatif : tu peux refuser ou changer d\'avis à tout moment dans Paramètres → Général. En cas de refus, rien n\'est collecté ni conservé pour envoi.') }),
@@ -1648,7 +1678,9 @@ async function init() {
               el('div', { class: 'about-ver', text: t('Version {v}', { v }) }),
             ]),
           ]),
-          el('p', { class: 'about-desc', text: t('Soundboard pour Discord — joue tes sons dans tes appels vocaux via VB-CABLE.') }),
+          el('p', { class: 'about-desc', text: t(IS_LINUX
+            ? 'Soundboard pour Discord — joue tes sons dans tes appels vocaux via le câble virtuel.'
+            : 'Soundboard pour Discord — joue tes sons dans tes appels vocaux via VB-CABLE.') }),
           el('p', { class: 'about-credit', text: t('Développé par Benoit Prudent') }),
           el('p', { class: 'about-copy', text: t('© {year} Benoit Prudent — Tous droits réservés', { year }) }),
           el('p', { class: 'hint', text: t('Propulsé par Electron · VB-CABLE par VB-Audio · yt-dlp & ffmpeg (outils libres)') }),
@@ -1774,6 +1806,17 @@ async function init() {
   }
 
   renderAll();
+  // Linux : garantit le null-sink PulseAudio/PipeWire AVANT l'énumération
+  // (idempotent — le sink persiste entre lancements, ensure = no-op si
+  // déjà présent). No-op sous Windows ; une erreur pactl ne bloque pas
+  // le démarrage — le réglage audio reste utilisable sans le câble.
+  if (IS_LINUX && window.sf && window.sf.linuxAudioEnsure) {
+    try {
+      const r = await window.sf.linuxAudioEnsure();
+      if (r && r.ok && r.created) uiLog('linux-cable: null-sink créé');
+      else if (r && !r.ok) uiLog('linux-cable: ' + (r.error || 'ensure KO'));
+    } catch (e) { logErr('linuxAudioEnsure', e); }
+  }
   await refreshDevices(true);
   resolveDevices();
   save();
@@ -1807,7 +1850,7 @@ async function init() {
     if (s) play(s);
   });
   if (!cfg.settings.cableId) {
-    toast(t('Choisis ta sortie Discord (CABLE Input) dans les réglages audio.'), 'warn');
+    toast(t(IS_LINUX ? 'Choisis ta sortie Discord (SoundFart Cable) dans les réglages audio.' : 'Choisis ta sortie Discord (CABLE Input) dans les réglages audio.'), 'warn');
     settingsModal();
   } else if (ok) {
     updateRoutes();
