@@ -785,25 +785,25 @@ function resolveDevices() {
 // un etat coincide (entrees deja sur CABLE Output sans marqueur) merite une
 // proposition de reparation explicite — sans ca Discord restait sans micro.
 async function runAutoSetup() {
-  // Bascule micro : Windows = AudioEndpoint (CABLE Output), Linux = pactl
-  // set-default-source sur le monitor du null-sink — même canal IPC.
+  // Bascule micro : Windows = AudioEndpoint (CABLE Output), Linux =
+  // micro virtuel soundfart_micro via pactl — même canal IPC.
   try {
     const r = await window.sf.audioAutoSetup({ enabled: cfg.settings.autoSwitchMic, cableLabel: cfg.settings.cableLabel });
     if (!r) return;
     if (r.changed) {
       toast(t('Entrée micro basculée sur {dev} (restaurée à la fermeture).', { dev: r.device }));
-      // WirePlumber re-cible les streams de capture existants sur la
-      // nouvelle source par défaut : sans reconstruction, le micro de
-      // l'app se retrouvait sur soundfart_cable.monitor (boucle de
-      // larsen, vraie voix jamais capturee). applyAudio recree le
-      // stream epingle sur le vrai peripherique (target.object).
-      applyAudio().catch((e) => logErr('applyAudio post-bascule', e));
+      // Windows : WirePlumber-equivalent (role.Device) peut re-cibler le
+      // stream micro existant sur la nouvelle source — applyAudio le
+      // recree epingle sur le vrai peripherique. Linux : le mixage est
+      // fait par le serveur audio (soundfart_micro), aucun stream a
+      // re-epingle — un rebuild ne ferait que couper l'audio pour rien.
+      if (!IS_LINUX) applyAudio().catch((e) => logErr('applyAudio post-bascule', e));
     }
     else if (r.stuckCable) {
       uiLog('entrees deja sur le cable sans marqueur — proposition de reparation');
       if (await confirmBox(t(IS_LINUX ? 'Entrée micro coincée sur le câble' : 'Entrée micro coincée sur CABLE Output'),
         t(IS_LINUX
-          ? 'Linux envoie déjà le micro sur le monitor du câble SoundFart sans bascule SoundFart (crash ou ancienne session). Discord risque de ne recevoir aucun micro.\n\nRéparer = rebascule la source micro par défaut sur ton vrai micro.'
+          ? 'Linux envoie déjà le micro sur « SoundFart-Micro » (ou le monitor du câble) sans bascule SoundFart (crash ou ancienne session). Discord risque de ne recevoir aucun micro.\n\nRéparer = rebascule la source micro par défaut sur ton vrai micro.'
           : 'Windows envoie déjà le micro sur « CABLE Output » sans bascule SoundFart (crash ou ancienne session). Discord risque de ne recevoir aucun micro.\n\nRéparer = rebascule l\'entrée Windows sur ton micro (Logitech G930).'),
         t('Réparer'))) {
         window.sf.restoreMic(true);

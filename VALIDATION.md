@@ -159,7 +159,9 @@
 
 ### NON testé — à faire sur vrai Linux
 
-- [ ] **Discord réel** : sortie « SoundFart-Cable » + entrée « Défaut » — son + voix reçus par un pair. Le mix sons+micro dans le sink est vérifié côté pactl, pas à l'oreille.
+> **Mise à jour 01/01/2027 (CachyOS, PipeWire natif)** : l'architecture a changé — le mix voix+sons est fait par le serveur audio (`soundfart_micro` = `module-remap-source` du monitor + `module-loopback` micro→câble), plus de `getUserMedia` micro sous Linux. Validé : modules chargés, `pw-link` complet (micro→loopback→câble, monitor→soundfart_micro, sons→câble), signal non nul enregistré sur `soundfart_micro` (peak 12473), `kill -9` → guard restaure la source et décharge les modules. **Reste** : réception réelle par un pair Discord (nécessite que l'entrée Discord soit sur « SoundFart-Micro » ou « Défaut » — un `inputDeviceId` explicite genre « G930 Mono » la contourne).
+
+- [ ] **Discord réel** : sortie « SoundFart-Cable » + entrée « SoundFart-Micro » (ou « Défaut ») — son + voix reçus par un pair. Le mix est vérifié côté PipeWire, pas à l'oreille.
 - [ ] **Matériel réel** : micro USB + casque sur PipeWire natif (WSLg n'a que des périphériques RDP virtuels).
 - [x] **Restaurations de crash** : `kill -9` du process principal pendant la bascule → guard `sh` détaché a restauré `RDPSource` en ~6 s (vérifié par `pactl get-default-source` après mort) **[WSLg]**. Reste à refaire sur PipeWire natif.
 - [ ] **Watchdog micro Linux** (`watchdogMicLinux`, 30 s) : changement de source externe → suspension session.
