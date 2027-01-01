@@ -190,6 +190,36 @@ function createLinuxCable(deps) {
       'latency_msec=30', 'source_dont_move=true', 'sink_dont_move=true']);
   }
 
+  // Micro débranché : PulseAudio/PipeWire décharge le loopback et ne le
+  // recrée pas. On le recharge dès que le micro mémorisé réapparaît.
+  let timer = null;
+  let repairing = null;
+  function repair() {
+    if (repairing) return repairing;
+    repairing = (async () => {
+      const m = readMarker();
+      if (!timer || !m || !realMic(m.source)) return false;
+      const out = await pactl(['list', 'short', 'modules']);
+      if (/module-loopback\t[^\n]*sink=soundfart_cable\b/.test(String((out && out.stdout) || ''))) return false;
+      if (!(await names('sources')).has(m.source)) return false; // toujours débranché
+      await loadMix(m.source);
+      await setDefaultSource(MIC());
+      log('[linux-cable] micro revenu, mélange rechargé : ' + m.source);
+      return true;
+    })().catch((e) => { log('[linux-cable] repair: ' + pactlErr(e), 'warn'); return false; })
+      .finally(() => { repairing = null; });
+    return repairing;
+  }
+  function startMonitor() {
+    if (timer) return;
+    timer = setInterval(repair, deps.repairMs || 3000);
+    if (timer.unref) timer.unref();
+  }
+  function stopMonitor() {
+    clearInterval(timer);
+    timer = null;
+  }
+
   // Garde externe : si l'app meurt sans restauration (kill, crash), le
   // guard détaché (sh) attend la mort du parent puis rend la source
   // d'origine — même rôle que 'AudioEndpoint guard' sous Windows.
@@ -220,6 +250,8 @@ function createLinuxCable(deps) {
   async function restore() {
     const m = readMarker();
     if (!m) return false;
+    stopMonitor();
+    if (repairing) await repairing; // ne pas recharger après le déchargement
     killGuards();
     if (m.source) {
       try { await setDefaultSource(m.source); log('[linux-cable] source micro restaurée -> ' + m.source); }
@@ -233,6 +265,7 @@ function createLinuxCable(deps) {
   function restoreSync() {
     const m = readMarker();
     if (!m) return false;
+    stopMonitor();
     killGuards();
     if (m.source && deps.execFileSync) {
       try { deps.execFileSync('pactl', ['set-default-source', String(m.source)], { timeout: 3000 }); }
@@ -279,8 +312,14 @@ function createLinuxCable(deps) {
       killGuards();
       writeMarker({ source, owner: myPid() });
       spawnGuard(source); // avant le chargement : un crash au milieu est rattrapé
-      await loadMix(source);
-      await setDefaultSource(MIC());
+      try {
+        await loadMix(source);
+        await setDefaultSource(MIC());
+      } catch (e) {
+        await restore(); // montage à moitié fait : tout annuler
+        throw e;
+      }
+      startMonitor();
       log('[linux-cable] micro virtuel actif : ' + source + ' + sons -> ' + MIC());
       return { ok: true, changed: cur !== MIC(), device: MIC() };
     } catch (e) {
@@ -306,7 +345,7 @@ function createLinuxCable(deps) {
 
   H('linux:audioStatus', () => status());
   H('linux:ensureCable', () => ensure());
-  return { status, ensure, switchMic, restore, restoreSync, forceOffCable, defaultSource, defaultSink, hasMarker: () => !!readMarker(), SINK_NAME, SINK_DESC, MONITOR, MIC };
+  return { status, ensure, switchMic, restore, restoreSync, forceOffCable, defaultSource, defaultSink, repair, hasMarker: () => !!readMarker(), SINK_NAME, SINK_DESC, MONITOR, MIC };
 }
 
 module.exports = { createLinuxCable };

@@ -378,3 +378,24 @@ test('win32 : switchMic refuse proprement', async () => {
   assert.deepEqual(r, { ok: false, err: 'réservé à Linux' });
   assert.equal(exec.calls.length, 0);
 });
+
+test('linux : montage en échec -> micro d’origine restauré, marqueur purgé', async () => {
+  const table = micTable('RDPSource');
+  table['load-module module-loopback source=RDPSource sink=soundfart_cable latency_msec=30 source_dont_move=true sink_dont_move=true'] = new Error('boom');
+  const exec = makeExec(table);
+  const { cable, marker } = makeCableMic(exec);
+  const r = await cable.switchMic(true);
+  assert.equal(r.ok, false);
+  assert.equal(fs.existsSync(marker), false);
+  const sets = exec.calls.filter((c) => c.args[0] === 'set-default-source');
+  assert.deepEqual(sets.map((c) => c.args[1]), ['RDPSource']);
+});
+
+test('linux : repair() recharge le loopback disparu, puis plus après restore', async () => {
+  const exec = makeExec(micTable('RDPSource'));
+  const { cable } = makeCableMic(exec);
+  await cable.switchMic(true);
+  assert.equal(await cable.repair(), true);
+  await cable.restore();
+  assert.equal(await cable.repair(), false);
+});
